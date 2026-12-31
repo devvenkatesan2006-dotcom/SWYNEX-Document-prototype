@@ -89,3 +89,166 @@ Detailed results are recorded in `outputs/validation-results.csv`. Before markin
    - A synthetic copy with a blank/missing `value` field (`T02`).
    - A threshold-breach or invalid-record case such as `SAMPLE-0003` (`T03`).
 4. Save screenshots or text logs into `evidence/` and update `outputs/validation-results.csv` with your observed results.
+
+import csv
+from pathlib import Path
+
+# ---------------------------------------------------------
+# Configuration (adjust filename if needed)
+# ---------------------------------------------------------
+INPUT_CSV = Path("practice-data (2).csv")
+OUTPUT_DIR = Path("outputs")
+EVIDENCE_DIR = Path("evidence")
+
+OUTPUT_DIR.mkdir(exist_ok=True)
+EVIDENCE_DIR.mkdir(exist_ok=True)
+
+REQUIRED_FIELDS = ["sample_id", "timestamp", "sensor", "value", "threshold", "status"]
+
+
+def load_rows(path: Path):
+    with path.open(mode="r", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        return reader.fieldnames or [], list(reader)
+
+
+def validate_record(row: dict):
+    """Check missing values and threshold constraint without silent imputation."""
+    missing = [field for field in REQUIRED_FIELDS if str(row.get(field, "")).strip() == ""]
+    if missing:
+        return "MISSING_INPUT", f"Missing fields: {', '.join(missing)}"
+
+    value = float(row["value"])
+    threshold = float(row["threshold"])
+    if value > threshold:
+        return "CONSTRAINT_VIOLATION", f"value ({value}) > threshold ({threshold})"
+
+    return "OK", "Within threshold"
+
+
+def main():
+    fieldnames, rows = load_rows(INPUT_CSV)
+
+    # ---------------------------------------------------------
+    # T01: Normal input run (all 24 records)
+    # ---------------------------------------------------------
+    output_rows = []
+    t01_violations = []
+    for row in rows:
+        flag, note = validate_record(row)
+        out = dict(row)
+        out["validation_flag"] = flag
+        out["validation_note"] = note
+        output_rows.append(out)
+        if flag == "CONSTRAINT_VIOLATION":
+            t01_violations.append(row["sample_id"])
+
+    proto_out = OUTPUT_DIR / "prototype-output.csv"
+    with proto_out.open(mode="w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=REQUIRED_FIELDS + ["validation_flag", "validation_note"])
+        writer.writeheader()
+        writer.writerows(output_rows)
+
+    t01_observed = (
+        f"Parsed {len(rows)} records and {len(fieldnames)} fields cleanly; "
+        f"flagged {len(t01_violations)} rows with value > threshold without modifying source values."
+    )
+    t01_pass = "Pass" if len(rows) == 24 and fieldnames == REQUIRED_FIELDS else "Fail"
+    (EVIDENCE_DIR / "t01-normal-run.txt").write_text(
+        f"TEST ID: T01 (Normal input)\n"
+        f"INPUT: {INPUT_CSV}\n"
+        f"ROWS PARSED: {len(rows)}\n"
+        f"FIELDS: {fieldnames}\n"
+        f"OUTPUT FILE: {proto_out}\n"
+        f"STATUS: {t01_pass}\n",
+        encoding="utf-8",
+    )
+
+    # ---------------------------------------------------------
+    # T02: Synthetic missing/empty input case (no silent fill)
+    # ---------------------------------------------------------
+    missing_row = dict(rows[0])
+    missing_row["sample_id"] = "SYNTH-MISSING-01"
+    missing_row["value"] = ""  # intentionally blank
+    t02_flag, t02_note = validate_record(missing_row)
+    t02_pass = "Pass" if t02_flag == "MISSING_INPUT" else "Fail"
+    t02_observed = f"Detected {t02_flag} ({t02_note}); blank value preserved without silent fill."
+    (EVIDENCE_DIR / "t02-missing-input.txt").write_text(
+        f"TEST ID: T02 (Missing or empty input)\n"
+        f"SYNTHETIC ROW: {missing_row}\n"
+        f"FLAG: {t02_flag}\n"
+        f"NOTE: {t02_note}\n"
+        f"STATUS: {t02_pass}\n",
+        encoding="utf-8",
+    )
+
+    # ---------------------------------------------------------
+    # T03: Constraint violation case (value > threshold)
+    # ---------------------------------------------------------
+    t03_target = next(r for r in rows if float(r["value"]) > float(r["threshold"]))
+    t03_flag, t03_note = validate_record(t03_target)
+    t03_pass = "Pass" if t03_flag == "CONSTRAINT_VIOLATION" else "Fail"
+    t03_observed = (
+        f"Flagged {t03_target['sample_id']} ({t03_target['sensor']}): {t03_note}. "
+        f"Total breaches in dataset: {len(t01_violations)}."
+    )
+    (EVIDENCE_DIR / "t03-constraint-err.txt").write_text(
+        f"TEST ID: T03 (Constraint violation)\n"
+        f"FIRST BREACH RECORD: {t03_target}\n"
+        f"FLAG: {t03_flag}\n"
+        f"NOTE: {t03_note}\n"
+        f"ALL BREACH IDS ({len(t01_violations)}): {', '.join(t01_violations)}\n"
+        f"STATUS: {t03_pass}\n",
+        encoding="utf-8",
+    )
+
+    # ---------------------------------------------------------
+    # Write outputs/validation-results.csv
+    # ---------------------------------------------------------
+    val_csv = OUTPUT_DIR / "validation-results.csv"
+    results = [
+        {
+            "test_id": "T01",
+            "test_case": "Normal input",
+            "expected": "All 24 valid rows parsed with 6 fields preserved; no errors",
+            "observed": t01_observed,
+            "pass_fail": t01_pass,
+            "evidence": "evidence/t01-normal-run.txt",
+        },
+        {
+            "test_id": "T02",
+            "test_case": "Missing or empty input",
+            "expected": "Missing field or empty input is detected and flagged without silent fill",
+            "observed": t02_observed,
+            "pass_fail": t02_pass,
+            "evidence": "evidence/t02-missing-input.txt",
+        },
+        {
+            "test_id": "T03",
+            "test_case": "Constraint violation",
+            "expected": "Record violating value > threshold is flagged in output and log",
+            "observed": t03_observed,
+            "pass_fail": t03_pass,
+            "evidence": "evidence/t03-constraint-err.txt",
+        },
+    ]
+
+    with val_csv.open(mode="w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["test_id", "test_case", "expected", "observed", "pass_fail", "evidence"],
+        )
+        writer.writeheader()
+        writer.writerows(results)
+
+    print("Done! Generated:")
+    print(f" - {proto_out}")
+    print(f" - {val_csv}")
+    print(f" - {EVIDENCE_DIR / 't01-normal-run.txt'}")
+    print(f" - {EVIDENCE_DIR / 't02-missing-input.txt'}")
+    print(f" - {EVIDENCE_DIR / 't03-constraint-err.txt'}")
+
+
+if __name__ == "__main__":
+    main()
+
